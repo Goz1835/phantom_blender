@@ -1,0 +1,6 @@
+__pycache__/
+local_paths.json
+# optional downloads, too big or not ours to share
+assets/*.blend
+assets/*.exr
+blender_rendering/
