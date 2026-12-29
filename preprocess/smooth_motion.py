@@ -1,6 +1,6 @@
 """Blender F-curve handles for per-frame point tracks (numpy only, no bpy).
 
-The original one-object-per-grain script keyframes every grain's location
+The original one-object-per-particle script keyframes every particle's location
 once per sim frame, and Blender turns those keys into Bezier curves with
 AUTO_CLAMPED handles and "Continuous Acceleration" auto-smoothing (the
 Blender 5.x default for new F-curves, and the setting in the Blender install

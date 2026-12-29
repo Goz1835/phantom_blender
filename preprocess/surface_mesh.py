@@ -1,4 +1,4 @@
-"""Envelope surface generation from grain positions and radii."""
+"""Wrap a mesh around particles, given their positions and radii."""
 
 from __future__ import annotations
 
@@ -8,13 +8,7 @@ import numpy as np
 from scipy.spatial import ConvexHull
 from scipy.spatial import QhullError
 
-try:
-    from skimage.measure import marching_cubes
-except ImportError as exc:
-    marching_cubes = None  # type: ignore[assignment]
-    _MARCHING_CUBES_IMPORT_ERROR = exc
-else:
-    _MARCHING_CUBES_IMPORT_ERROR = None
+from skimage.measure import marching_cubes
 
 
 def _orient_faces_outward(
@@ -37,19 +31,19 @@ def _orient_faces_outward(
     return faces
 
 
-def convex_hull_envelope(
+def hull_surface(
     pos_km: np.ndarray,
     radii_km: np.ndarray,
     vis_scale: float,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """P0 envelope: convex hull of centres inflated radially by max grain radius."""
+    """Convex hull of centres inflated radially by the largest particle radius."""
     if len(pos_km) < 4:
-        raise ValueError("convex hull requires at least 4 grains")
+        raise ValueError("convex hull requires at least 4 particles")
 
     try:
         hull = ConvexHull(pos_km)
     except QhullError:
-        # A flat or near-flat fragment (a few grains still on a lattice plane)
+        # A flat or near-flat fragment (a few particles still on a lattice plane)
         # has no 3-D hull. 'QJ' joggles the input just enough to give one.
         hull = ConvexHull(pos_km, qhull_options="QJ")
 
@@ -72,7 +66,7 @@ def convex_hull_envelope(
     return verts, faces.astype(np.uint32)
 
 
-def sdf_envelope(
+def sdf_surface(
     pos_km: np.ndarray,
     radii_km: np.ndarray,
     vis_scale: float,
@@ -81,13 +75,9 @@ def sdf_envelope(
     padding_frac: float = 0.15,
     narrow_band_factor: float = 2.5,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """P2 envelope: sphere-union SDF evaluated on a narrow band, marching cubes."""
-    if marching_cubes is None:
-        raise ImportError(
-            "scikit-image is required for SDF envelopes"
-        ) from _MARCHING_CUBES_IMPORT_ERROR
+    """The outline of all the spheres joined together, so dents show (SDF + marching cubes)."""
     if len(pos_km) < 4:
-        return convex_hull_envelope(pos_km, radii_km, vis_scale)
+        return hull_surface(pos_km, radii_km, vis_scale)
 
     mins = pos_km.min(axis=0) - radii_km.max()
     maxs = pos_km.max(axis=0) + radii_km.max()
@@ -106,9 +96,9 @@ def sdf_envelope(
     band = voxel_diag * narrow_band_factor
     query_radius = float(radii_km.max()) + band
 
-    # Narrow-band scatter: each grain only writes the voxels its own influence
-    # sphere covers, so cost scales with the grains rather than with grid_res**3.
-    # Voxels no grain reaches keep a positive sentinel (outside the surface).
+    # Narrow-band scatter: each particle only writes the voxels its own influence
+    # sphere covers, so cost scales with the particles rather than with grid_res**3.
+    # Voxels no particle reaches keep a positive sentinel (outside the surface).
     grid = np.full((grid_res, grid_res, grid_res), query_radius, dtype=np.float32)
     reach = radii_km + band
     lo = np.ceil((pos_km - reach[:, None] - mins) / scale).astype(np.int64)
@@ -133,7 +123,7 @@ def sdf_envelope(
         # the greater region: 'ascent' is what makes the normals face outward.
         verts_vox, faces, _, _ = marching_cubes(grid, level=0.0, gradient_direction="ascent")
     except (ValueError, RuntimeError):
-        return convex_hull_envelope(pos_km, radii_km, vis_scale)
+        return hull_surface(pos_km, radii_km, vis_scale)
 
     # marching_cubes returns verts in the array's (z, y, x) index order; reorder
     # the columns to (x, y, z) but keep ``scale`` in its own x/y/z order.
@@ -143,14 +133,13 @@ def sdf_envelope(
     return verts, faces.astype(np.uint32)
 
 
-def build_envelope(
+def build_surface(
     pos_km: np.ndarray,
     radii_km: np.ndarray,
     vis_scale: float,
-    method: str = "hull",
-    **kwargs,
+    method: str,
 ) -> Tuple[np.ndarray, np.ndarray]:
-    """Build envelope mesh; ``method`` is ``hull`` or ``sdf``."""
+    """(corners, triangles). ``method`` is ``hull`` or ``sdf``."""
     if method == "sdf":
-        return sdf_envelope(pos_km, radii_km, vis_scale, **kwargs)
-    return convex_hull_envelope(pos_km, radii_km, vis_scale)
+        return sdf_surface(pos_km, radii_km, vis_scale)
+    return hull_surface(pos_km, radii_km, vis_scale)

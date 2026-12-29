@@ -1,83 +1,57 @@
-"""Read PHANTOM dumps: one dump -> particle arrays + a table of bodies (Sun, Earth, ...).
+"""Read PHANTOM dumps: one dump -> its particles + a table of bodies (Sun, Earth, ..., Apophis).
 
-Works for SPH gas (type 1) and particle-DEM (type 2) dumps, with or without
-planets (sink particles). ``detect_flags`` works out which from the first dump.
+Works for SPH gas (type 1) and particle-DEM (type 2) dumps, with or without planets
+(sink particles). ``inspect_run`` works out which from the first dump.
 """
 
 from __future__ import annotations
 
-import os
 import re
-import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional, Tuple, Union
+from typing import Iterator, Optional, Union
 
 import numpy as np
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-
-# x_vis = body-frame km * GRAIN_VIS_SCALE. Apophis sits ~1750 Blender units
-# from the origin at the solar-system SCALE, where float32 epsilon (~2e-4 BU)
-# swamps the ~5e-6 BU grain spacing; body-frame coordinates stay near the
-# origin at full precision. 50 -> body ~15 BU, grain radius ~2.4 BU.
-from preprocess.constants import GRAIN_VIS_SCALE  # noqa: E402
-
-AU_IN_CM = 1.495978707e13
 KM_IN_CM = 1.0e5
 
-# Sinks with h or Reff below this (km) are DEM grains, not solar-system bodies.
-# Grain Reff ~0.05 km; smallest real body (Moon) ~1737 km.
-GRAIN_REFF_THRESHOLD_KM = 1.0
-
-# The first N sinks are these bodies, in this order, when apophis_only=F.
+# The sinks are these bodies, in this order, when apophis_only = F
 BODY_NAMES = [
     "Sun", "Mercury", "Venus", "Earth", "Moon",
     "Mars", "Jupiter", "Saturn", "Uranus", "Neptune",
 ]
-
-
-def dem_model(use_dem, use_dem_as_sinks) -> Optional[str]:
-    """'particle', 'sink' or None. No use_dem_as_sinks key = pre-merge setup, where use_dem meant sinks.
-
-    No setup flags at all given = 'sink'.
-    """
-    if use_dem is None and use_dem_as_sinks is None:
-        return "sink"
-    if use_dem_as_sinks:
-        return "sink"
-    if use_dem and use_dem_as_sinks is None:
-        return "sink"
-    if use_dem:
-        return "particle"
-    return None
+# The smallest of them (the Moon) has a radius of 1737 km
+SMALLEST_BODY_KM = 1.0
 
 
 @dataclass(frozen=True)
-class SetupFlags:
-    apophis_only: Optional[bool] = None
-    np_apophis: Optional[int] = None
-    use_dem: Optional[bool] = None
-    use_dem_as_sinks: Optional[bool] = None
+class RunInfo:
+    """What a run contains, from its first dump."""
+    n_particles: int
+    n_sinks: int
     encounter: str = "ephemeris"
 
     @property
-    def dem_model(self) -> Optional[str]:
-        return dem_model(self.use_dem, self.use_dem_as_sinks)
-
-    @property
-    def min_dem_grains_auto(self) -> int:
-        # Dumps with fewer DEM grains are mini dumps (incomplete grain block).
-        if self.np_apophis is None:
-            return 450
-        return max(10, self.np_apophis - max(50, self.np_apophis // 10))
+    def min_particles(self) -> int:
+        """Dumps with fewer particles than this are incomplete, and are skipped."""
+        return max(10, self.n_particles - max(50, self.n_particles // 10))
 
     @property
     def body_names(self) -> list:
-        # phantomflyby adds exactly one sink, the Earth perturber.
+        # phantomflyby adds exactly one sink: Earth
         return ["Earth"] if self.encounter == "hyperbola" else BODY_NAMES
+
+
+@dataclass
+class Dump:
+    """One dump. The arrays have a row per particle; positions are relative to the centre of mass."""
+    name: str               # e.g. "run_00012"
+    ids: np.ndarray         # follows a particle from dump to dump
+    pos_km: np.ndarray      # (n, 3)
+    vel: np.ndarray         # (n, 3), code units
+    radius_km: np.ndarray   # drawn radius = the smoothing length h
+    mass: np.ndarray        # code units
+    bodies: object          # pandas table: planets, then Apophis
 
 
 def split_types(result):
@@ -94,41 +68,30 @@ def split_types(result):
     return (dem or parts)[0], sinks
 
 
-def detect_flags(dump, encounter: str = "ephemeris") -> Tuple[SetupFlags, int]:
-    """(what the run contains, number of sinks), read from its first dump."""
+def _read(path):
     import sarracen
-
-    parts, sinks = split_types(sarracen.read_phantom(str(dump), separate_types="all"))
-    n_sinks = 0 if sinks is None else len(sinks)
-    # use_dem=True, use_dem_as_sinks=False is how SetupFlags says "the body is particles"
-    flags = SetupFlags(apophis_only=n_sinks == 0, np_apophis=len(parts),
-                       use_dem=True, use_dem_as_sinks=False, encounter=encounter)
-    return flags, n_sinks
+    return split_types(sarracen.read_phantom(str(path), separate_types="all"))
 
 
-def particle_grains(sdf_parts):
-    """Particle table from gas (type 1) or DEM (type 2) particles. Drawn radius Reff = h."""
-    import pandas as pd
+def inspect_run(first_dump, encounter: str = "ephemeris") -> RunInfo:
+    parts, sinks = _read(first_dump)
+    return RunInfo(n_particles=len(parts), n_sinks=0 if sinks is None else len(sinks), encounter=encounter)
 
-    keep = sdf_parts["h"].values > 0
-    if "itype" in sdf_parts.columns:
-        itype = sdf_parts["itype"].values
+
+def live_particles(parts):
+    """The body's particles, without accreted ones (h <= 0), and with a mass column ``m``."""
+    keep = parts["h"].values > 0
+    if "itype" in parts.columns:
+        itype = parts["itype"].values
         keep &= itype == (2 if (itype == 2).any() else 1)
-    p = sdf_parts[keep]
-    if "m" in p.columns:
-        m = p["m"].values
-    else:
-        # DEM type (2), else gas (1): continuum SPH dumps (use_dem = F) hold only type 1
-        mass = float(sdf_parts.params.get("massoftype_2", 0.0)) or float(sdf_parts.params.get("massoftype", 0.0))
+    p = parts[keep].copy()
+    if "m" not in p.columns:
+        # DEM type (2), else gas (1): SPH dumps hold only type 1
+        mass = float(parts.params.get("massoftype_2", 0.0)) or float(parts.params.get("massoftype", 0.0))
         if not mass > 0.0:
             raise ValueError("no particle mass in the dump header (massoftype of types 1 and 2 are both 0)")
-        m = np.full(len(p), mass)
-    cols = {"x": p["x"].values, "y": p["y"].values, "z": p["z"].values,
-            "h": p["h"].values, "Reff": p["h"].values, "m": m}
-    for c in ("iorig", "vx", "vy", "vz"):
-        if c in p.columns:
-            cols[c] = p[c].values
-    return pd.DataFrame(cols)
+        p["m"] = np.full(len(p), mass)
+    return p
 
 
 def too_coarse(p) -> bool:
@@ -141,252 +104,60 @@ def too_coarse(p) -> bool:
     return step > 0.1 * float(p["h"].median())
 
 
-def detect_n_bodies(sdf_sinks, to_km, setup_apophis_only=None) -> int:
-    """Return number of solar-system body sinks before the DEM grain block."""
-    if setup_apophis_only is True:
-        return 0
-
-    reff_km = sdf_sinks["Reff"].values * to_km
-    h_km = sdf_sinks["h"].values * to_km
-
-    # DEM grains always have Reff populated; macro bodies use h and Reff=0.
-    is_grain = reff_km > 0.0
-    if is_grain.any():
-        return int(np.argmax(is_grain))
-
-    # No DEM grains: count macro bodies by h (planets), or none for grain-only setups.
-    return int(np.sum(h_km >= GRAIN_REFF_THRESHOLD_KM))
-
-
-@dataclass
-class DumpFrame:
-    name: str  # dump basename, e.g. "run_00012"
-    grains: dict  # grains-npz keys -> arrays
-    bodies: Any  # pandas.DataFrame, bodies-CSV columns (+ synthetic Apophis row)
-    n_sinks: int
-    n_bodies: int
-    n_dem: int
-    time_param: Any  # dump params["time"] (code units), or "N/A"
-    com_au: Tuple[float, float, float]
-
-
 def dump_paths(run_dir, prefix: str) -> list:
     """Dumps named <prefix>_NNNNN, in order."""
     pattern = re.compile(re.escape(prefix) + r"_\d{5,}")
     return sorted(str(p) for p in Path(run_dir).iterdir() if pattern.fullmatch(p.name))
 
 
-def frame_from_dump(dump, flags: SetupFlags, *, min_dem_grains: int,
-                    n_bodies: Optional[int] = None) -> Union[DumpFrame, str]:
-    """One dump -> DumpFrame, or the skip message (str) for a dump that has no usable grains.
-
-    Warnings print. Read errors raise (iter_dump_frames logs them).
-    """
+def read_dump(path, info: RunInfo, *, min_particles: Optional[int] = None) -> Union[Dump, str]:
+    """One dump, or a message saying why it was skipped. Read errors raise."""
     import pandas as pd
-    import sarracen
 
-    dump = str(dump)
-    base = os.path.basename(dump)
-    model = flags.dem_model
-    body_names = flags.body_names
+    name = Path(path).name
+    parts, sinks = _read(path)
+    p = live_particles(parts)
+    if len(p) < max(2, info.min_particles if min_particles is None else min_particles):
+        return f"  [{name}] SKIPPED: only {len(p)} particles"
+    if too_coarse(p):
+        return (f"  [{name}] SKIPPED: small dump whose single-precision positions are too coarse this far "
+                "from the origin. Set nfulldump = 1 in the .in file so every dump is a full one")
 
-    result = sarracen.read_phantom(dump, separate_types="all")
-    sdf_parts, sdf_sinks = split_types(result)
+    params = parts.params
+    to_km = float(params.get("udist", 1.0)) / KM_IN_CM
+    if params.get("utime") is None:
+        print(f"  WARNING [{name}]: no time unit in the dump, so Earth may face the wrong way")
+    time_s = float(params.get("time", 0.0)) * float(params.get("utime") or 1.0)
 
-    if model != "particle" and (sdf_sinks is None or len(sdf_sinks) == 0):
-        return f"  [{dump}] No sink particles found, skipping."
-    sdf_meta = sdf_sinks if sdf_sinks is not None and len(sdf_sinks) > 0 else sdf_parts
+    mass = p["m"].sum()
+    centre = [(p[c] * p["m"]).sum() / mass for c in "xyz"]
+    apophis = pd.DataFrame([{"name": "Apophis", "time_s": time_s, "x_km": centre[0] * to_km,
+                             "y_km": centre[1] * to_km, "z_km": centre[2] * to_km, "m": float(mass)}])
+    bodies = [apophis]
+    if sinks is not None and len(sinks):
+        # PHANTOM stores a planet's radius in h
+        if (sinks["h"].values * to_km).min() < SMALLEST_BODY_KM:
+            print(f"  WARNING [{name}]: a sink is under {SMALLEST_BODY_KM:g} km across, so it isn't a planet. "
+                  "Runs that model the asteroid itself with sinks aren't supported")
+        extra = [f"sink{i + 1}" for i in range(len(info.body_names), len(sinks))]
+        bodies.insert(0, pd.DataFrame({
+            "name": (info.body_names + extra)[:len(sinks)], "time_s": time_s, "x_km": sinks["x"].values * to_km,
+            "y_km": sinks["y"].values * to_km, "z_km": sinks["z"].values * to_km, "m": sinks["m"].values}))
 
-    # Unit conversions
-    udist = float(sdf_meta.params.get("udist", 1.0))  # code unit in cm
-    utime_raw = sdf_meta.params.get("utime")
-    if utime_raw is None:
-        print(f'  WARNING [{base}]: "utime" not in params; time_s equals raw code-unit time.')
-        utime_s = 1.0
-    else:
-        utime_s = float(utime_raw)
-    time_code = float(sdf_meta.params.get("time", 0.0))
-    time_s = time_code * utime_s
-    to_km = udist / KM_IN_CM  # code unit -> km
-    to_au = udist / AU_IN_CM  # code unit -> AU
-
-    n_sinks = 0 if sdf_sinks is None else len(sdf_sinks)
-    if model == "particle":
-        # grains are idem particles; every sink is a solar-system body
-        nb = int(n_bodies) if n_bodies is not None else n_sinks
-        g_particles = particle_grains(sdf_parts) if sdf_parts is not None else pd.DataFrame()
-        n_dem = len(g_particles)
-        if n_dem and too_coarse(g_particles):
-            return (f"  [{base}] SKIPPED: small dump whose single-precision positions are too coarse this far "
-                    "from the origin. Set nfulldump = 1 in the .in file so every dump is a full one")
-    else:
-        nb = (
-            int(n_bodies)
-            if n_bodies is not None
-            else detect_n_bodies(sdf_sinks, to_km, flags.apophis_only)
-        )
-        n_dem = n_sinks - nb
-
-    if model is None:
-        return f"  [{base}] no DEM model in setup — no DEM grains, skipped"
-    if flags.np_apophis is not None and flags.np_apophis <= 1:
-        return (
-            f"  [{base}] np_apophis={flags.np_apophis} "
-            f"(single sink, not DEM lattice) — skipped"
-        )
-    if n_dem < min_dem_grains:
-        return f"  [{base}] mini dump ({n_sinks} sinks, {n_dem} DEM grains) — skipped"
-
-    # Sanity check: macro bodies use h; DEM grains use Reff.
-    if nb > 0:
-        h_bodies = sdf_sinks["h"].iloc[:nb].values * to_km
-        if h_bodies.min() < GRAIN_REFF_THRESHOLD_KM:
-            print(
-                f"  WARNING [{dump}]: some 'body' sink has h "
-                f"{h_bodies.min():.4f} km < threshold {GRAIN_REFF_THRESHOLD_KM} km. "
-                f"Check N_BODIES (detected {nb})."
-            )
-    if n_dem > 0 and model != "particle":
-        reff_grains = sdf_sinks["Reff"].iloc[nb:].values * to_km
-        if reff_grains.max() > GRAIN_REFF_THRESHOLD_KM:
-            print(
-                f"  WARNING [{dump}]: some 'grain' sink has Reff "
-                f"{reff_grains.max():.4f} km > threshold {GRAIN_REFF_THRESHOLD_KM} km. "
-                f"Check N_BODIES (detected {nb})."
-            )
-
-    # ── Solar system bodies (rows 0 … nb-1) ──────────────────────────────────
-    if flags.encounter == "hyperbola" and nb != 1:
-        print(f"  WARNING [{base}]: hyperbola run with {nb} body sinks "
-              f"(expected 1, the Earth perturber)")
-    if nb > 0:
-        b = sdf_sinks.iloc[:nb]
-        bodies_df = pd.DataFrame({
-            "name":   (list(body_names) + [f"sink{i + 1}" for i in range(len(body_names), len(b))])[: len(b)],
-            "time_s": time_s,
-            "x_au":   b["x"].values * to_au,
-            "y_au":   b["y"].values * to_au,
-            "z_au":   b["z"].values * to_au,
-            "x_km":   b["x"].values * to_km,
-            "y_km":   b["y"].values * to_km,
-            "z_km":   b["z"].values * to_km,
-            # For solar system bodies PHANTOM stores the physical radius in h;
-            # Reff is 0 for macro bodies and only populated for DEM grains.
-            "h":      b["h"].values * to_km,    # physical radius (km) for bodies
-            "Reff":   b["h"].values * to_km,    # alias so Blender scripts can use Reff column
-            "m":      b["m"].values,
-        })
-    else:
-        bodies_df = pd.DataFrame(
-            columns=["name", "time_s", "x_au", "y_au", "z_au",
-                     "x_km", "y_km", "z_km", "h", "Reff", "m"]
-        )
-        if flags.apophis_only:
-            print(
-                f"  [{base}] apophis_only=T: "
-                f"bodies CSV = synthetic Apophis only (no Earth/Sun for Blender)"
-            )
-
-    # ── DEM grains (rows nb … end) ───────────────────────────────────────────
-    g = g_particles if model == "particle" else sdf_sinks.iloc[nb:]
-    if len(g) == 0:
-        return f"  [{base}] no DEM grains after body split — skipped"
-
-    total_mass = g["m"].sum()
-    com_x = (g["x"] * g["m"]).sum() / total_mass
-    com_y = (g["y"] * g["m"]).sum() / total_mass
-    com_z = (g["z"] * g["m"]).sum() / total_mass
-
-    # Synthetic Apophis CoM row so Blender scripts (row 10 = Apophis) keep working.
-    apophis_row = {
-        "name":  "Apophis",
-        "time_s": time_s,
-        "x_au":  com_x * to_au,
-        "y_au":  com_y * to_au,
-        "z_au":  com_z * to_au,
-        "x_km":  com_x * to_km,
-        "y_km":  com_y * to_km,
-        "z_km":  com_z * to_km,
-        "h":     float(g["h"].mean()    * to_km),
-        "Reff":  float(g["Reff"].mean() * to_km),
-        "m":     float(total_mass),
-    }
-    bodies_df = pd.concat(
-        [bodies_df, pd.DataFrame([apophis_row])], ignore_index=True
-    )
-
-    # Body-frame positions in km (relative to Apophis CoM)
-    x_rel_km = (g["x"].values - com_x) * to_km
-    y_rel_km = (g["y"].values - com_y) * to_km
-    z_rel_km = (g["z"].values - com_z) * to_km
-    reff_km = g["Reff"].values * to_km
-
-    def _optional(col):
-        # Velocity and spin can be absent (mini dumps); NaN-fill keeps the key set fixed.
-        if col in g.columns:
-            return g[col].values.astype(np.float64)
-        return np.full(n_dem, np.nan)
-
-    # x_au is absolute: all grains agree to many d.p., so never place grains
-    # with it. x_vis stays near the Blender origin (see GRAIN_VIS_SCALE).
-    grains = {
-        # Particle DEM: PHANTOM's iorig follows a grain through reorders.
-        "grain_id": (g["iorig"].values if "iorig" in g.columns
-                     else np.arange(n_dem)).astype(np.int64),
-        "time_s":   np.float64(time_s),
-        "x_au":     (g["x"].values * to_au).astype(np.float64),
-        "y_au":     (g["y"].values * to_au).astype(np.float64),
-        "z_au":     (g["z"].values * to_au).astype(np.float64),
-        "x_km":     (g["x"].values * to_km).astype(np.float64),
-        "y_km":     (g["y"].values * to_km).astype(np.float64),
-        "z_km":     (g["z"].values * to_km).astype(np.float64),
-        "x_rel_km": x_rel_km.astype(np.float64),
-        "y_rel_km": y_rel_km.astype(np.float64),
-        "z_rel_km": z_rel_km.astype(np.float64),
-        "Reff_km":  reff_km.astype(np.float64),
-        "h_km":     (g["h"].values * to_km).astype(np.float64),
-        "x_vis":    (x_rel_km * GRAIN_VIS_SCALE).astype(np.float64),
-        "y_vis":    (y_rel_km * GRAIN_VIS_SCALE).astype(np.float64),
-        "z_vis":    (z_rel_km * GRAIN_VIS_SCALE).astype(np.float64),
-        "Reff_vis": (reff_km * GRAIN_VIS_SCALE).astype(np.float64),
-        "m":        g["m"].values.astype(np.float64),
-        "vx":       _optional("vx"),
-        "vy":       _optional("vy"),
-        "vz":       _optional("vz"),
-        "spinx":    _optional("spinx"),
-        "spiny":    _optional("spiny"),
-        "spinz":    _optional("spinz"),
-    }
-    return DumpFrame(
-        name=base, grains=grains, bodies=bodies_df,
-        n_sinks=n_sinks, n_bodies=nb, n_dem=n_dem,
-        time_param=sdf_meta.params.get("time", "N/A"),
-        com_au=(com_x * to_au, com_y * to_au, com_z * to_au),
+    has_velocity = all(c in p.columns for c in ("vx", "vy", "vz"))
+    return Dump(
+        name=name,
+        ids=(p["iorig"].values if "iorig" in p.columns else np.arange(len(p))).astype(np.int64),
+        pos_km=np.column_stack([(p[c].values - centre[i]) * to_km for i, c in enumerate("xyz")]).astype(np.float64),
+        vel=(np.nan_to_num(p[["vx", "vy", "vz"]].to_numpy(np.float64)) if has_velocity else np.zeros((len(p), 3))),
+        radius_km=(p["h"].values * to_km).astype(np.float64),
+        mass=p["m"].values.astype(np.float64),
+        bodies=pd.concat(bodies, ignore_index=True),
     )
 
 
-def iter_dump_frames(run_dir, *, prefix: str, flags: SetupFlags, min_dem_grains: Optional[int] = None,
-                     n_bodies: Optional[int] = None) -> Iterator[DumpFrame]:
-    """Usable frames in dump order, one dump in memory at a time.
-
-    Skips and read errors print (DEMDumpConvert.py's log lines) and never raise.
-    """
-    mdg = flags.min_dem_grains_auto if min_dem_grains is None else min_dem_grains
-    for dump in dump_paths(run_dir, prefix):
-        try:
-            frame = frame_from_dump(dump, flags, min_dem_grains=mdg, n_bodies=n_bodies)
-        except Exception as e:
-            print(f"  [{dump}] ERROR: {e}\n")
-            continue
-        if isinstance(frame, str):
-            print(frame)
-            continue
-        yield frame
-
-
-def iter_grain_frames(*, run_dir, bodies_dir, prefix: str, flags: SetupFlags,
-                      max_frames: Optional[int] = None) -> Iterator[Tuple[str, Mapping]]:
-    """(dump name, particle arrays) per dump, one dump in memory at a time.
+def read_run(run_dir, prefix: str, info: RunInfo, bodies_dir, *, max_frames: Optional[int] = None) -> Iterator[Dump]:
+    """Every usable dump in order, one in memory at a time.
 
     Each dump's bodies table is written to ``bodies_dir`` for Blender. Old CSVs there
     are cleared first, since Blender pairs bodies with frames by sorted position.
@@ -396,9 +167,16 @@ def iter_grain_frames(*, run_dir, bodies_dir, prefix: str, flags: SetupFlags,
     for old in bodies_dir.glob("*.csv"):
         old.unlink()
     n = 0
-    for frame in iter_dump_frames(run_dir, prefix=prefix, flags=flags):
-        frame.bodies.to_csv(bodies_dir / f"{frame.name}.csv", index=False, lineterminator="\n")
-        yield frame.name, frame.grains
+    for path in dump_paths(run_dir, prefix):
+        try:
+            dump = read_dump(path, info)
+        except Exception as exc:  # one damaged dump shouldn't lose the rest
+            dump = f"  [{Path(path).name}] SKIPPED: could not be read ({exc})"
+        if isinstance(dump, str):
+            print(dump)
+            continue
+        dump.bodies.to_csv(bodies_dir / f"{dump.name}.csv", index=False, lineterminator="\n")
+        yield dump
         n += 1
         if max_frames is not None and n >= max_frames:
             return

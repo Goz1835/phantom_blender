@@ -2,91 +2,44 @@
 
 render_dumps.py starts it like this:
     blender --background --python blender/render_headless.py -- \\
-        --viz-path instance|composite --manifest .../manifest.json --output-dir PATH ...
+        --style spheres|surface --manifest .../manifest.json --output-dir PATH ...
 
-It reads draw_spheres.py (instance) or draw_surface.py (composite) as text, fills
-in their constants, and runs the result. Then it sets the sky and Cycles options
-and renders. The GPU backend is the first that works of OPTIX, CUDA, HIP, ONEAPI
-and METAL.
+draw_spheres.py or draw_surface.py builds the scene. Then this sets the sky, the quality and
+the GPU (the first that works of OPTIX, CUDA, HIP, ONEAPI and METAL) and renders.
 """
 import argparse
 import json
 import os
 import re
 import sys
-import traceback
 from pathlib import Path
 
-try:
-    import bpy
-except ImportError:
-    bpy = None
+import bpy
 
-WORLD_NAME = "Deep Dark Space with Stars.001"
-_HDRI_RELATIVE = Path("starfield.exr")
-
-VIZ_PATHS = ("composite", "instance")
-SCRIPT_FOR_VIZ_PATH = {
-    "composite": "draw_surface.py",
-    "instance": "draw_spheres.py",
-}
-ROCK_MATERIAL_NAME = "Procedural rock"
-_ROCK_MATERIAL_BLEND_RELATIVE = Path("rock.blend")
-
-_CODE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _CODE_DIR not in sys.path:
-    sys.path.insert(0, _CODE_DIR)
-# sun_flare_psf (imported by apply_sun_glare) sits next to this file.
-_BLENDER_CONVERT_DIR = os.path.dirname(os.path.abspath(__file__))
-if _BLENDER_CONVERT_DIR not in sys.path:
-    sys.path.insert(0, _BLENDER_CONVERT_DIR)
+# Blender doesn't look for modules next to the script it runs
+_BLENDER_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path[:0] = [os.path.dirname(_BLENDER_DIR), _BLENDER_DIR]
+import draw_spheres  # noqa: E402
+import draw_surface  # noqa: E402
+import look  # noqa: E402
 import machine_paths  # noqa: E402
+import sun_flare_psf  # noqa: E402
 
+STYLES = ("spheres", "surface")
+CAMERAS = ("auto", "body_only", "earth_fixed", "earth_chase")
 ASSETS_DIR = Path(machine_paths.host_path(machine_paths.assets_dir()))
-
-# All patterned constants sit at column 0 in their scripts, exactly once.
-_VIZ_MANIFEST_RE = r"(?m)^VIZ_MANIFEST\s*=\s*\([^)]*\)"
-_CAMERA_MODE_RE = r"(?m)^CAMERA_MODE\s*=\s*None\b"
-_SLOWMO_FACTOR_RE = r"(?m)^SLOWMO_FACTOR\s*=\s*\d+"
-_RENDER_RESOLUTION_RE = r"(?m)^RENDER_RESOLUTION\s*=\s*\([^)]*\)"
-_CAMERA_FOV_RE = r"(?m)^CAMERA_FOV_DEG\s*=\s*None\b"
-
-CAMERA_MODES = ("auto", "grain_only", "earth_fixed", "earth_chase")
-DEFAULT_CAMERA_FOV_DEG = 70.0  # = DEMCinematicSetup.CAMERA_FOV_DEG
-
-# Compositor glare on the Sun disk (apply_sun_glare), only when the scene has a
-# Sun_Visual. Threshold is scene-linear radiance: a white diffuse surface under the
-# strength-10 sun lamp renders 10 / pi = 3.2, the disk ~1.5e5
-# (sun_geometry.sun_disk_emission_strength), so 100 flares the Sun and nothing lit
-# by it. Glare passes added to the image: Bloom (soft halo), Kernel (a starburst from
-# sun_flare_psf: diffraction of an imperfect 7-blade iris, so the 14 spikes differ in
-# length and brightness) and 7 lens ghosts (sun_flare_psf.ghost_passes: iris-shaped
-# Kernel passes placed on the Sun-centre line by a Transform). Size and strengths are
-# the Glare node's 0..1 inputs; ghost strengths come from sun_flare_psf.GHOSTS. Bloom strength 1 washed out most of
-# a 1080p frame (the disk is ~1500x the threshold); these values keep Apophis and
-# Earth's limb readable (flare sweep on mia_full_B_s1_cb_x0.7/run_0001, Max picked
-# starburst J5 and ghost set gA on 2026-10-21; smaller bloom sizes give square blobs).
-SUN_GLARE_ENABLED = True
-SUN_GLARE_THRESHOLD = 100.0
-SUN_GLARE_BLOOM_SIZE = 0.5
-SUN_GLARE_BLOOM_STRENGTH = 0.005
-SUN_GLARE_STARBURST_STRENGTH = 0.01
-SUN_GLARE_GHOSTS_ENABLED = True
-SUN_GLARE_KERNEL_IMAGE = "DEM_SunStarburst"
-SUN_GLARE_GHOST_IMAGE_PREFIX = "DEM_SunGhost_"
-SUN_GLARE_GROUP_NAME = "DEM_SunGlare"
+WORLD_NAME = "Deep Dark Space with Stars.001"
+ROCK_MATERIAL_NAME = draw_spheres.ROCK_MATERIAL_NAME
+FLARE_GROUP_NAME = "SunFlare"
 
 
 # Blender's startup scene (loaded by `blender --background` with no .blend).
-# The DEM scripts make their own camera (DEM_TrackCam) and lights, so these
-# are never wanted; the default Light otherwise adds an unphysical point lamp.
+# scene_setup.py makes its own camera and lights, so these are never wanted.
 _STARTUP_DEFAULTS = (("Cube", "MESH"), ("Camera", "CAMERA"), ("Light", "LIGHT"))
 
 
 def remove_startup_defaults() -> list:
     """Delete the startup Cube/Camera/Light objects and their now-unused data. Returns names removed."""
-    if bpy is None:
-        raise RuntimeError("bpy is required to clear the startup scene")
     data_for_type = {"MESH": bpy.data.meshes, "CAMERA": bpy.data.cameras, "LIGHT": bpy.data.lights}
     removed = []
     for name, obj_type in _STARTUP_DEFAULTS:
@@ -101,21 +54,6 @@ def remove_startup_defaults() -> list:
     return removed
 
 
-def require_camera(scene) -> None:
-    """The startup Camera is removed before the viz script runs (self-contained
-    .blend), so a script that skipped its tracking camera leaves none."""
-    if scene.camera is None:
-        raise RuntimeError(
-            "no scene camera: the viz script skipped its tracking camera "
-            "(no grain .npz files in the manifest's grains_dir, or SETUP_CAMERA = False); "
-            "see the WARNING above in this log")
-
-
-def deep_dark_space_hdri_path(script_dir=None) -> Path:
-    root = Path(script_dir) if script_dir is not None else ASSETS_DIR
-    return root / _HDRI_RELATIVE
-
-
 def _set_black_world() -> None:
     """Plain black World -- Blender's default grey one would light the scene like an overcast sky."""
     world = bpy.context.scene.world or bpy.data.worlds.new("World")
@@ -126,30 +64,18 @@ def _set_black_world() -> None:
         bg.inputs["Color"].default_value = (0.0, 0.0, 0.0, 1.0)
 
 
-def setup_deep_dark_space_world(hdri_path=None) -> bool:
-    """Assign scene World from the repo Deep Dark Space HDRI. False if missing."""
-    path = Path(hdri_path) if hdri_path is not None else deep_dark_space_hdri_path()
+def setup_sky() -> None:
+    """Stars from assets/starfield.exr, or plain black without it."""
+    path = ASSETS_DIR / "starfield.exr"
     if not path.is_file():
-        print(
-            f"[DEMHeadlessRender] WARNING: HDRI not found at {path}; "
-            "black sky instead"
-        )
-        if bpy is not None:
-            _set_black_world()
-        return False
-    if bpy is None:
-        raise RuntimeError("bpy is required to apply the World")
+        print(f"[render] WARNING: {path} not found; black sky instead")
+        _set_black_world()
+        return
 
-    world = bpy.data.worlds.get(WORLD_NAME)
-    if world is None:
-        world = bpy.data.worlds.new(WORLD_NAME)
-    if hasattr(world, "use_nodes"):
-        world.use_nodes = True
+    world = bpy.data.worlds.new(WORLD_NAME)
+    world.use_nodes = True
     nt = world.node_tree
-    if nt is None:
-        raise RuntimeError(f"World {WORLD_NAME!r} has no node tree")
     nt.nodes.clear()
-    nt.links.clear()
 
     output = nt.nodes.new("ShaderNodeOutputWorld")
     background = nt.nodes.new("ShaderNodeBackground")
@@ -169,17 +95,13 @@ def setup_deep_dark_space_world(hdri_path=None) -> bool:
 
     bpy.context.scene.world = world
     bpy.context.scene.view_settings.view_transform = "AgX"
-    print(f"[DEMHeadlessRender] World {WORLD_NAME!r} from {abs_path}")
-    return True
+    print(f"[render] sky from {abs_path}")
 
 
 def _kernel_image(name, rgb):
     """(h, w, 3) float array as a packed float image (so a saved .blend keeps it; the
     compositor also ignores an unpacked generated image)."""
     import numpy as np
-    img = bpy.data.images.get(name)
-    if img is not None:
-        bpy.data.images.remove(img)
     h, w = rgb.shape[:2]
     img = bpy.data.images.new(name, w, h, float_buffer=True, alpha=True)
     rgba = np.concatenate([rgb[::-1], np.ones((h, w, 1), np.float32)], axis=2)
@@ -199,7 +121,7 @@ def _link_kernel(tree, glare, image):
 def _glare_pass(tree, image_socket, glare_type, strength, **inputs):
     glare = tree.nodes.new("CompositorNodeGlare")
     glare.inputs["Type"].default_value = glare_type
-    glare.inputs["Threshold"].default_value = SUN_GLARE_THRESHOLD
+    glare.inputs["Threshold"].default_value = look.FLARE_THRESHOLD
     glare.inputs["Strength"].default_value = strength
     for name, value in inputs.items():
         glare.inputs[name].default_value = value
@@ -217,35 +139,27 @@ def _glare_pass(tree, image_socket, glare_type, strength, **inputs):
 # "Size" (0..1, relative to the image), and more per type. Kernel takes an RGBA
 # "Kernel" socket with "Kernel Data Type" = "Color". Its "Glare" output is the
 # glare alone, so the passes are summed onto the image with Mix (Add) nodes.
-def apply_sun_glare(scene) -> bool:
-    """Render Layers + Bloom + starburst Kernel + iris ghosts -> group output on ``scene``,
-    when it has a Sun_Visual.
+def apply_sun_glare(scene) -> None:
+    """Add bloom, a starburst and lens ghosts around the Sun, when it is in the scene.
 
-    Returns False and changes nothing when SUN_GLARE_ENABLED is off or there is no
-    Sun_Visual (apophis_only, no bodies, hyperbola too short to fit). Calling it
-    again rebuilds the same SUN_GLARE_GROUP_NAME group, so there is one of each pass.
+    The starburst and ghosts (sun_flare_psf.py) imitate light passing a 7-bladed iris.
     """
-    if not SUN_GLARE_ENABLED or bpy.data.objects.get("Sun_Visual") is None:
-        return False
-    tree = bpy.data.node_groups.get(SUN_GLARE_GROUP_NAME)
-    if tree is None:
-        tree = bpy.data.node_groups.new(SUN_GLARE_GROUP_NAME, "CompositorNodeTree")
-    tree.nodes.clear()
-    tree.interface.clear()
+    if bpy.data.objects.get("Sun_Visual") is None:
+        return
+    tree = bpy.data.node_groups.new(FLARE_GROUP_NAME, "CompositorNodeTree")
     tree.interface.new_socket(name="Image", in_out="OUTPUT", socket_type="NodeSocketColor")
     layers = tree.nodes.new("CompositorNodeRLayers")
     layers.scene = scene
     image = layers.outputs["Image"]
-    import sun_flare_psf
-    bloom = _glare_pass(tree, image, "Bloom", SUN_GLARE_BLOOM_STRENGTH, Size=SUN_GLARE_BLOOM_SIZE)
-    starburst = _glare_pass(tree, image, "Kernel", SUN_GLARE_STARBURST_STRENGTH)
-    _link_kernel(tree, starburst, _kernel_image(SUN_GLARE_KERNEL_IMAGE,
+    bloom = _glare_pass(tree, image, "Bloom", look.FLARE_BLOOM_STRENGTH, Size=look.FLARE_BLOOM_SIZE)
+    starburst = _glare_pass(tree, image, "Kernel", look.FLARE_STARBURST_STRENGTH)
+    _link_kernel(tree, starburst, _kernel_image("SunStarburst",
                                                 sun_flare_psf.starburst_psf()))
     layers_out = [bloom.outputs["Glare"], starburst.outputs["Glare"]]
-    ghosts = sun_flare_psf.ghost_passes() if SUN_GLARE_GHOSTS_ENABLED else []
+    ghosts = sun_flare_psf.ghost_passes() if look.FLARE_GHOSTS else []
     for i, g in enumerate(ghosts):
         glare = _glare_pass(tree, image, "Kernel", g["strength"], Tint=(*g["tint"], 1.0))
-        _link_kernel(tree, glare, _kernel_image(f"{SUN_GLARE_GHOST_IMAGE_PREFIX}{i}", g["kernel"]))
+        _link_kernel(tree, glare, _kernel_image(f"SunGhost_{i}", g["kernel"]))
         # Scale/rotate about the frame centre: a ghost at k (sun - centre) from the centre.
         place = tree.nodes.new("CompositorNodeTransform")
         place.inputs["Scale"].default_value = g["scale"]
@@ -265,24 +179,16 @@ def apply_sun_glare(scene) -> bool:
     tree.links.new(total, out.inputs[0])
     scene.compositing_node_group = tree
     scene.render.use_compositing = True
-    print(f"[DEMHeadlessRender] Sun glare: threshold {SUN_GLARE_THRESHOLD}, bloom "
-          f"{SUN_GLARE_BLOOM_STRENGTH} (size {SUN_GLARE_BLOOM_SIZE}), starburst "
-          f"{SUN_GLARE_STARBURST_STRENGTH}, {len(ghosts)} ghosts")
-    return True
+    print(f"[render] Sun flare: bloom, starburst and {len(ghosts)} ghosts")
 
 
-# OPTIX/CUDA first (NVIDIA, Max's RTX 4050); HIP/ONEAPI/METAL let AMD/Intel/Apple
-# GPUs render too.
+# OPTIX and CUDA are NVIDIA; the others are AMD, Intel and Apple.
 GPU_BACKENDS = ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL")
 
 
-def setup_cycles_gpu(scene=None) -> str:
+def setup_cycles_gpu(scene) -> None:
     """Enable Cycles on the first GPU backend with devices (OPTIX, else CUDA, then
     HIP/ONEAPI/METAL). GPU only — no CPU hybrid. Raises if none."""
-    if bpy is None:
-        raise RuntimeError("bpy is required to enable Cycles GPU")
-
-    scene = scene if scene is not None else bpy.context.scene
     scene.render.engine = "CYCLES"
 
     cycles_addon = bpy.context.preferences.addons.get("cycles")
@@ -322,20 +228,15 @@ def setup_cycles_gpu(scene=None) -> str:
     scene.cycles.device = "GPU"
     enabled = [f"{d.name} ({d.type})" for d in prefs.devices if d.use]
     print(
-        f"[DEMHeadlessRender] Cycles device=GPU backend={backend} enabled={enabled}"
+        f"[render] Cycles device=GPU backend={backend} enabled={enabled}"
     )
-    return backend
 
 
-def setup_cycles_cpu(scene=None) -> str:
+def setup_cycles_cpu(scene) -> None:
     """Cycles on CPU only -- for machines without a supported GPU (slow; use low --samples)."""
-    if bpy is None:
-        raise RuntimeError("bpy is required to set the Cycles device")
-    scene = scene if scene is not None else bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
-    print("[DEMHeadlessRender] Cycles device=CPU")
-    return "CPU"
+    print("[render] Cycles device=CPU")
 
 
 def encode_video(out_dir: Path, n_frames: int, fps: int, video_name: str = "animation.mp4") -> Path:
@@ -347,9 +248,6 @@ def encode_video(out_dir: Path, n_frames: int, fps: int, video_name: str = "anim
     doesn't match n_frames -- a silent partial encode would be worse than
     a loud failure here.
     """
-    if bpy is None:
-        raise RuntimeError("bpy is required to encode video")
-
     frame_files = sorted(out_dir.glob("frame_*.png"))
     if not frame_files:
         raise RuntimeError(f"no frame_*.png files found in {out_dir} to encode")
@@ -382,24 +280,12 @@ def encode_video(out_dir: Path, n_frames: int, fps: int, video_name: str = "anim
     scene.render.filepath = str(video_path)
 
     print(
-        f"[DEMHeadlessRender] Encoding {len(frame_files)} frame(s) to "
+        f"[render] Encoding {len(frame_files)} frame(s) to "
         f"{video_path} at {fps} fps"
     )
     bpy.ops.render.render(animation=True)
-    print(f"[DEMHeadlessRender] Video written to {video_path}")
+    print(f"[render] Video written to {video_path}")
     return video_path
-
-
-def render_banner(viz_path, frame_start, frame_end, res_x, res_y, samples, device, out_dir) -> str:
-    return (f"[DEMHeadlessRender] Rendering {viz_path} frames {frame_start}-{frame_end} "
-            f"at {res_x}x{res_y}, {samples} samples, {device.upper()}, to {out_dir}")
-
-
-def apply_slowmo_range(scene, slowmo) -> None:
-    """With SLOWMO_FACTOR = N, timeline frame N*k shows dump k (frame_map 100 -> 100*N);
-    frames 1..N-1 would only hold dump 1, so start the render on it."""
-    if slowmo > 1:
-        scene.frame_start = slowmo
 
 
 def apply_resume(scene, resume) -> None:
@@ -418,10 +304,6 @@ def apply_resume(scene, resume) -> None:
 TEXTURE_MAX_PX = 4096
 # Image names kept at full size (case-insensitive substring): the cloud layer, at Max's call.
 TEXTURE_CAP_EXEMPT = ("clouds",)
-# adaptive sampling + denoise are on, so 124 looks like 1000 (mean diff ~0.2/255, sample sweep 2026-10-13)
-DEFAULT_SAMPLES = 124
-
-
 # earth.blend's Surface/Clouds/Atmosphere dice at 1 px per edge (adaptive
 # subdivision + true displacement), so triangle count and memory grow with Earth's
 # on-screen area: on the 40k flyby approach 10 -> 20 GB and 15 -> 58 s/frame, then
@@ -484,50 +366,37 @@ def validate_args(args) -> None:
     """Cross-flag rules argparse can't express. Raises ValueError."""
     if args.slowmo < 1:
         raise ValueError("--slowmo must be >= 1")
-    if args.slowmo != 1 and args.viz_path != "instance":
-        raise ValueError("--slowmo needs --viz-path instance (composite holds each dump)")
-    if not 1.0 <= args.camera_fov <= 150.0:
-        raise ValueError("--camera-fov must be between 1 and 150 degrees")
-    if not args.manifest:
-        raise ValueError(f"--viz-path {args.viz_path} requires --manifest")
+    if args.slowmo != 1 and args.style != "spheres":
+        raise ValueError("--slowmo needs --style spheres")
+    if not 1.0 <= args.fov <= 150.0:
+        raise ValueError("--fov must be between 1 and 150 degrees")
     manifest_path = Path(args.manifest)
     if not manifest_path.is_file():
         raise ValueError(f"--manifest not found: {manifest_path}")
-    viz_mode = json.loads(manifest_path.read_text(encoding="utf-8")).get("viz_mode")
-    if viz_mode != args.viz_path:
-        raise ValueError(
-            f"manifest viz_mode={viz_mode!r} does not match --viz-path {args.viz_path}"
-        )
+    style = json.loads(manifest_path.read_text(encoding="utf-8")).get("style")
+    if style != args.style:
+        raise ValueError(f"{manifest_path} was made for style {style!r}, not {args.style!r}")
 
 
 def _parse_args():
     argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--viz-path", choices=VIZ_PATHS, default="instance")
-    p.add_argument("--manifest", default=None)
+    p.add_argument("--style", choices=STYLES, required=True)
+    p.add_argument("--manifest", required=True)
     p.add_argument("--output-dir", required=True)
     p.add_argument("--resolution", default="1920x1080")
-    p.add_argument("--samples", type=int, default=DEFAULT_SAMPLES)
+    p.add_argument("--samples", type=int, default=124)
     p.add_argument("--fps", type=int, default=24)
     p.add_argument("--max-frames", type=int, default=None)
-    p.add_argument("--slowmo", type=int, default=1,
-                   help="instance only: N timeline frames per dump (same sim time, N x the frames; "
-                        "in-betweens interpolated on the grains' Bezier curves, not simulated)")
-    p.add_argument("--camera-mode", choices=CAMERA_MODES, default="auto",
-                   help="auto: track Apophis (Earth-side view when Earth is in the bodies CSV); "
-                        "grain_only: track Apophis, no Earth framing; earth_fixed: camera still "
-                        "relative to Earth, framed on the path near closest approach (Apophis is "
-                        "a few pixels); earth_chase: behind Apophis, aimed at Earth's centre")
-    p.add_argument("--camera-fov", type=float, default=DEFAULT_CAMERA_FOV_DEG,
-                   help="field of view across the long side, degrees (earth_chase: narrower = "
-                        "telephoto, same Apophis size, bigger Earth)")
+    p.add_argument("--slowmo", type=int, default=1, help="spheres only: frames per dump")
+    p.add_argument("--camera", choices=CAMERAS, default="auto")
+    p.add_argument("--fov", type=float, default=look.CAMERA_FOV)
     p.add_argument("--device", choices=("gpu", "cpu"), default=machine_paths.cycles_device(),
                    help="Cycles device: gpu (OPTIX/CUDA/HIP/ONEAPI/METAL) or cpu (no GPU); "
                         "default cycles_device from local_paths.json, else gpu")
     p.add_argument("--encode-video", action="store_true", default=False)
     p.add_argument("--resume", action="store_true", default=False,
                    help="keep frame_*.png already in --output-dir and render only the missing ones")
-    p.add_argument("--video-fps", type=int, default=None)
     p.add_argument("--no-sun-glare", dest="sun_glare", action="store_false", default=True,
                    help="skip the Sun bloom, starburst and ghosts (on by default when the scene "
                         "has a Sun_Visual)")
@@ -543,69 +412,20 @@ def parse_resolution(text: str):
     return int(m.group(1)), int(m.group(2))
 
 
-def _sub_exactly_once(pattern: str, replacement: str, src: str, label: str) -> str:
-    n = len(re.findall(pattern, src))
-    if n != 1:
-        raise RuntimeError(f"{label} pattern matched {n} time(s), expected exactly 1")
-    # A function replacement keeps backslashes in Windows paths literal.
-    return re.sub(pattern, lambda _m: replacement, src)
-
-
-def patch_script_source(viz_path, src, *, manifest=None, camera_mode="auto", resolution=None,
-                        slowmo=1, camera_fov=DEFAULT_CAMERA_FOV_DEG):
-    """Return src with this path's config constants replaced. Pure — no bpy."""
-    src = _sub_exactly_once(_VIZ_MANIFEST_RE, f"VIZ_MANIFEST = {manifest!r}", src, "VIZ_MANIFEST")
-    if viz_path == "instance":
-        # One timeline frame == one sim frame, so --max-frames and the TUI's
-        # frame count stay correct.
-        # (--slowmo N: N timeline frames per dump, in-betweens on the grains' Bezier curves)
-        src = _sub_exactly_once(_SLOWMO_FACTOR_RE, f"SLOWMO_FACTOR = {int(slowmo)}", src, "SLOWMO_FACTOR")
-        if resolution is not None:
-            src = _sub_exactly_once(
-                _RENDER_RESOLUTION_RE,
-                f"RENDER_RESOLUTION = ({int(resolution[0])}, {int(resolution[1])})",
-                src, "RENDER_RESOLUTION",
-            )
-    if camera_mode != "auto":
-        # CAMERA_MODE is a separate switch from IMPORT_SOLAR_SYSTEM -- it
-        # forces camera behavior, not whether solar-system bodies are imported.
-        if camera_mode not in CAMERA_MODES:
-            raise ValueError(f"camera_mode {camera_mode!r} not in {CAMERA_MODES}")
-        src = _sub_exactly_once(_CAMERA_MODE_RE, f"CAMERA_MODE = {camera_mode!r}", src, "CAMERA_MODE")
-    if float(camera_fov) != DEFAULT_CAMERA_FOV_DEG:
-        src = _sub_exactly_once(_CAMERA_FOV_RE, f"CAMERA_FOV_DEG = {float(camera_fov)!r}", src, "CAMERA_FOV_DEG")
-    return src
-
-
-# Stand-in grain colour when rock.blend is absent: plain brown rock.
-_ROCK_STANDIN_RGBA = (0.35, 0.30, 0.25, 1.0)
-
-
 def _make_rock_standin_material():
     mat = bpy.data.materials.new(ROCK_MATERIAL_NAME)
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    bsdf.inputs["Base Color"].default_value = _ROCK_STANDIN_RGBA
-    bsdf.inputs["Roughness"].default_value = 0.9
+    bsdf.inputs["Base Color"].default_value = look.ROCK_COLOUR
+    bsdf.inputs["Roughness"].default_value = look.ROCK_ROUGHNESS
     return mat
 
 
-def ensure_procedural_rock_material(blend_path=None) -> None:
-    """Append "Procedural rock" from assets/rock.blend unless already present.
-
-    No rock.blend: build a
-    plain stand-in under the same name so the instance path still renders."""
-    if bpy is None:
-        raise RuntimeError("bpy is required to append the Procedural rock material")
-    if bpy.data.materials.get(ROCK_MATERIAL_NAME) is not None:
-        return
-    path = (
-        Path(blend_path) if blend_path is not None
-        else ASSETS_DIR / _ROCK_MATERIAL_BLEND_RELATIVE
-    )
+def load_rock_material() -> None:
+    """The rock texture from assets/rock.blend, or a plain colour without it."""
+    path = ASSETS_DIR / "rock.blend"
     if not path.is_file():
-        print(f"[DEMHeadlessRender] WARNING: {path} not found -- plain stand-in "
-              f"{ROCK_MATERIAL_NAME!r} material (no procedural rock texture)")
+        print(f"[render] WARNING: {path} not found; plain rock instead")
         _make_rock_standin_material()
         return
     found = False
@@ -619,119 +439,71 @@ def ensure_procedural_rock_material(blend_path=None) -> None:
 
 def _line_buffer_std_streams() -> None:
     """Flush print() output per line. Blender's Python block-buffers stdout
-    into a pipe (and ignores PYTHONUNBUFFERED), so the TUI's render.log and
-    live status line would otherwise only see output when Blender exits."""
+    into a pipe (and ignores PYTHONUNBUFFERED), so render.log would otherwise
+    stay empty until Blender exits."""
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is not None:
             reconfigure(line_buffering=True)
 
 
-def render_prepared_scene(scene, *, viz_path, out_dir, res_x, res_y, samples, fps, device,
-                          max_frames=None, slowmo=1, resume=False, encode=False, video_fps=None,
-                          sun_glare=True):
-    """Cycles settings and the PNG render, after a viz script has built the scene.
+def render_scene(scene, args, out_dir) -> None:
+    """Set the quality and render every frame, once the scene is built."""
+    if args.slowmo > 1:
+        # Frame N*k shows dump k, so frames before N would only repeat the first dump
+        scene.frame_start = args.slowmo
+    if args.max_frames is not None:
+        scene.frame_end = min(scene.frame_end, scene.frame_start + args.max_frames - 1)
 
-    The interface is locked because the draw scripts' frame handlers rewrite
-    meshes during the render.
-    """
-    require_camera(scene)
-    if viz_path == "instance":
-        apply_slowmo_range(scene, slowmo)
-    if max_frames is not None:
-        scene.frame_end = min(scene.frame_end, scene.frame_start + max_frames - 1)
-
-    if device == "cpu":
+    if args.device == "cpu":
         setup_cycles_cpu(scene)
     else:
         setup_cycles_gpu(scene)
         apply_gpu_denoise(scene)
-    scene.cycles.samples = samples
+    scene.cycles.samples = args.samples
     apply_render_speedups(scene)
     cap_image_textures(bpy.data.images)
-    scene.render.resolution_x = res_x
-    scene.render.resolution_y = res_y
-    scene.render.resolution_percentage = 100
-    scene.render.fps = fps
-    scene.render.use_lock_interface = True
+    scene.render.fps = args.fps
+    scene.render.use_lock_interface = True  # the draw scripts change meshes during the render
 
-    out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     scene.render.image_settings.media_type = 'IMAGE'
     scene.render.image_settings.file_format = 'PNG'
     scene.render.filepath = str(out_dir) + "/frame_"
-    apply_resume(scene, resume)
-    if sun_glare:
+    apply_resume(scene, args.resume)
+    if args.sun_glare:
         apply_sun_glare(scene)
 
-    print(render_banner(viz_path, scene.frame_start, scene.frame_end, res_x, res_y,
-                        samples, device, out_dir))
+    print(f"[render] {args.style}: frames {scene.frame_start}-{scene.frame_end} at {args.resolution}, "
+          f"{args.samples} samples, to {out_dir}")
     bpy.ops.render.render(animation=True)
     n_frames = scene.frame_end - scene.frame_start + 1
-    print(f"[DEMHeadlessRender] Done — {n_frames} frame(s) written to {out_dir}")
+    print(f"[render] Done — {n_frames} frame(s) written to {out_dir}")
 
-    if encode:
-        encode_video(out_dir, n_frames, video_fps if video_fps is not None else fps)
+    if args.encode_video:
+        encode_video(out_dir, n_frames, args.fps)
 
 
 def main() -> None:
     _line_buffer_std_streams()
     args = _parse_args()
-    res_x, res_y = parse_resolution(args.resolution)
-    script_dir = Path(__file__).resolve().parent
-    script_path = script_dir / SCRIPT_FOR_VIZ_PATH[args.viz_path]
-
-    # Resolve every path *before* exec'ing the DEM script: those scripts load
-    # .blend libraries (earth.blend, rock.blend) via
-    # bpy.data.libraries.load(..., link=False), which changes Blender's
-    # process working directory. A relative path resolved after that silently
-    # lands under the wrong directory -- confirmed live in v1: PNGs wrote to
-    # "C:\DEMCSVs\..." until output-dir resolution was hoisted above exec.
+    # Absolute paths first: loading a .blend file changes Blender's working folder
     out_dir = Path(args.output_dir).resolve()
-    patch_kwargs = {
-        "camera_mode": args.camera_mode,
-        "camera_fov": args.camera_fov,
-        "resolution": (res_x, res_y),
-        "manifest": str(Path(args.manifest).resolve()).replace("\\", "/"),
-    }
-    if args.viz_path == "instance":
-        patch_kwargs["slowmo"] = args.slowmo
+    manifest = str(Path(args.manifest).resolve())
 
-    removed = remove_startup_defaults()
-    if removed:
-        print(f"[DEMHeadlessRender] removed startup objects: {', '.join(removed)}")
-
-    if args.viz_path == "instance":
-        ensure_procedural_rock_material()
-
-    src = patch_script_source(
-        args.viz_path, script_path.read_text(encoding="utf-8"), **patch_kwargs
-    )
-    exec(compile(src, str(script_path), "exec"), {"__name__": "__main__", "__file__": str(script_path)})
-    setup_deep_dark_space_world()
-    render_prepared_scene(
-        bpy.context.scene, viz_path=args.viz_path, out_dir=out_dir, res_x=res_x, res_y=res_y,
-        samples=args.samples, fps=args.fps, device=args.device, max_frames=args.max_frames,
-        slowmo=args.slowmo, resume=args.resume, encode=args.encode_video, video_fps=args.video_fps,
-        sun_glare=args.sun_glare,
-    )
+    remove_startup_defaults()
+    scene = bpy.context.scene
+    # Before building: the Earth cameras depend on the picture's shape
+    scene.render.resolution_x, scene.render.resolution_y = parse_resolution(args.resolution)
+    scene.render.resolution_percentage = 100
+    if args.style == "spheres":
+        load_rock_material()
+        draw_spheres.build(manifest, camera=args.camera, fov=args.fov, slowmo=args.slowmo)
+    else:
+        draw_surface.build(manifest, camera=args.camera, fov=args.fov)
+    setup_sky()
+    render_scene(scene, args, out_dir)
 
 
 if __name__ == "__main__":
-    # Under `--background --python`, Blender exits 0 even when this script
-    # raises an uncaught exception (verified live: a bare `raise` here still
-    # produced a "Blender quit" / exit code 0 process, unless
-    # --python-exit-code is passed by the caller). The CLI contract promises
-    # "Exit code 0 on success, non-zero on failure" regardless of what flags
-    # the caller passes, so failure must be turned into a nonzero exit
-    # explicitly rather than relying on Blender's own uncaught-exception
-    # handling. sys.exit(1) was verified live to set the process's exit code
-    # correctly in 5.2.1 (a plain `sys.exit(1)` --python script returned
-    # exit code 1), so no os._exit() fallback is needed here.
-    try:
-        main()
-    except Exception:
-        traceback.print_exc(file=sys.stderr)
-        sys.stdout.flush()
-        sys.stderr.flush()
-        sys.exit(1)
+    main()  # pipeline.py passes --python-exit-code, so an error here counts as a failed render

@@ -7,7 +7,7 @@ Copied on 29 December 2026 from two repositories, both under the GitHub account 
 
 Neither repository has a licence file, so check with the author before publishing or redistributing this code.
 
-"Tidied" means renamed imports, updated comments and unused options removed. The calculations and drawing are unchanged.
+"Tidied" means renamed, updated comments and unused options removed. The calculations and drawing are unchanged, apart from what is listed under "Changes to the look".
 
 ## Code
 
@@ -18,14 +18,14 @@ Neither repository has a licence file, so check with the author before publishin
 | `machine_paths.py` | HonoursWin `honours_paths.py` | Shortened. Default paths for the author's laptop removed |
 | `setup_paths.py` | sobol `setup_paths.py` | Shortened to match |
 | `preprocess/preprocess_dumps.py` | HonoursWin `viz/viz_preprocess_dump.py` | **Partly rewritten.** Detects particles and planets from the first dump |
-| `preprocess/read_dumps.py` | HonoursWin `viz/dump_frames.py` | **Fixed**, see below. Reading `sobol.setup` and `.npz` inputs removed |
+| `preprocess/read_dumps.py` | HonoursWin `viz/dump_frames.py` | **Fixed**, see below. Reading `sobol.setup`, `.npz` inputs and asteroids made of sinks removed |
 | `preprocess/build_spheres.py` | HonoursWin `viz/viz_preprocess_grains_instance.py` | Tidied; standalone command removed |
-| `preprocess/build_surface.py` | HonoursWin `viz/viz_preprocess.py` | Tidied; standalone command removed |
+| `preprocess/build_surface.py` | HonoursWin `viz/viz_preprocess.py` | Tidied; standalone command and metrics files removed |
 | `preprocess/smooth_motion.py` | HonoursWin `viz/fcurve_handles.py` | Tidied |
 | `preprocess/fragments.py` | HonoursWin `viz/dem_fof.py` | Tidied |
 | `preprocess/surface_mesh.py` | HonoursWin `viz/envelope.py` | Tidied |
-| `preprocess/constants.py` | HonoursWin `viz/constants.py` | None |
-| `preprocess/path_utils.py` | HonoursWin `viz/path_utils.py` | None |
+| `preprocess/constants.py` | HonoursWin `viz/constants.py` | Renamed values |
+| `preprocess/path_utils.py` | HonoursWin `viz/path_utils.py` | Comment only |
 | `blender/render_headless.py` | HonoursWin `BlenderConvert/DEMHeadlessRender.py` | Tidied; simpler asset names; parts for a removed style dropped |
 | `blender/draw_spheres.py` | HonoursWin `BlenderConvert/DEMBulkInstanceBlender.py` | Tidied |
 | `blender/draw_surface.py` | HonoursWin `BlenderConvert/DEMBulkVizBlender.py` | Tidied |
@@ -37,7 +37,7 @@ Neither repository has a licence file, so check with the author before publishin
 | `blender/sun_flare_psf.py` | HonoursWin `BlenderConvert/sun_flare_psf.py` | Tidied |
 | `requirements.txt` | HonoursWin `requirements-preprocess.txt` | Added pytest |
 
-New here: `README.md`, `assets/README.md`, `docs/`, `tests/test_rendering.py`, `pytest.ini`, `preprocess/__init__.py`, `.gitignore`.
+New here: `look.py` (values collected from the files above), `README.md`, `assets/README.md`, `docs/`, `tests/test_rendering.py`, `pytest.ini`, `preprocess/__init__.py`, `.gitignore`.
 
 ## Test dumps
 
@@ -54,9 +54,17 @@ The original was written for DEM runs. These problems affected SPH dumps:
 2. **Several particle types:** with gas and dust but no planets, dust would be read as planets and the gas ignored.
 3. **Small dumps far from the origin:** positions too coarse to resolve Apophis were drawn as if valid. These are now skipped with a message.
 
+## Changes to the look
+
+- **Surface method:** the default is now `sdf`, which follows dents. The original's was `hull`.
+- **Loose particles in the surface style** are now rock-coloured. The original set that colour but never applied it, so they were plain grey.
+- **Earth cameras in the surface style** now frame the picture's real shape. The original assumed 16:9 whatever the `--resolution`.
+
 ## Checked against the original
 
 On the 12_27_apophis run, all 19 particle files are identical to the original code's. One full-quality frame differed by at most 1 brightness level in 255, which is render noise.
+
+After the later simplification (one `look.py`, plain function calls, new names), 10 frames covering both styles and every camera, plus a made-up break-up, were compared with the version before it. The particle data was identical and frames differed by at most 1 level in 255, except for the loose particle colour above.
 
 ## Left out
 

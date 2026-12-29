@@ -14,11 +14,8 @@ REPO_DIR = Path(__file__).resolve().parent
 PREPROCESS = REPO_DIR / "preprocess" / "preprocess_dumps.py"
 RENDER = REPO_DIR / "blender" / "render_headless.py"
 
-# style name -> what render_headless.py and the manifests call it
-VIZ_PATH = {"spheres": "instance", "surface": "composite"}
-# render.log line -> the optional asset the render went without
-_ASSET_WARNINGS = {"rock.blend not found": "rock.blend", "starfield.exr": "starfield.exr",
-                   "EARTH_MODEL_PATH not found": "earth.blend"}
+# optional files; without one, the render log says "... not found"
+_ASSETS = ("rock.blend", "starfield.exr", "earth.blend")
 
 
 class StageError(RuntimeError):
@@ -70,10 +67,10 @@ def render(style: str, manifest: Path, out_dir: Path, *, resolution, samples, fp
     """Stage 2 for one style and camera. Returns a one-line summary."""
     blender = mp.blender_exe()
     path = lambda p: mp.tool_path(p, blender)  # noqa: E731
-    cmd = [blender, "--background", "--python", path(RENDER), "--",
-           "--viz-path", VIZ_PATH[style], "--manifest", path(manifest), "--output-dir", path(out_dir),
-           "--resolution", resolution, "--samples", samples, "--fps", fps, "--camera-mode", camera,
-           "--camera-fov", fov, "--slowmo", slowmo, "--device", mp.cycles_device()]
+    cmd = [blender, "--background", "--python-exit-code", "1", "--python", path(RENDER), "--",
+           "--style", style, "--manifest", path(manifest), "--output-dir", path(out_dir),
+           "--resolution", resolution, "--samples", samples, "--fps", fps, "--camera", camera,
+           "--fov", fov, "--slowmo", slowmo, "--device", mp.cycles_device()]
     if max_frames:
         cmd += ["--max-frames", max_frames]
     if video:
@@ -89,7 +86,6 @@ def render(style: str, manifest: Path, out_dir: Path, *, resolution, samples, fp
     if n == 0:
         raise StageError(f"no frames were written; full log: {log}")
     text = log.read_text(encoding="utf-8", errors="replace")
-    missing = [name for marker, name in _ASSET_WARNINGS.items()
-               if any(marker in ln and "not found" in ln for ln in text.splitlines())]
+    missing = [name for name in _ASSETS if any(name in ln and "not found" in ln for ln in text.splitlines())]
     note = f" (plain look: no {', '.join(missing)} in assets/)" if missing else ""
     return f"{n} frame(s) in {time.monotonic() - start:.0f} s{note}"

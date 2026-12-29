@@ -1,9 +1,4 @@
-"""Tiny, dependency-free path helpers shared by both preprocess scripts.
-
-Deliberately has no scipy/pandas/skimage imports: viz_preprocess_lite.py runs
-under Blender's bundled Python, which lacks those packages, so anything it
-imports (directly or transitively) must stay minimal.
-"""
+"""Path helper shared by the two builders."""
 
 from __future__ import annotations
 

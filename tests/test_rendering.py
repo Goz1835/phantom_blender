@@ -17,7 +17,7 @@ from preprocess import preprocess_dumps, read_dumps  # noqa: E402
 FIX = Path(__file__).parent / "fixtures"
 SPH = FIX / "sph_solar_system"       # 995 gas particles + Sun..Neptune; 00001 and 00002 are small dumps
 FLYBY = FIX / "dem_flyby_earth_only"  # 391 DEM particles, Earth is the only sink
-KEEP_FLAGS = read_dumps.SetupFlags(np_apophis=4, use_dem=True, use_dem_as_sinks=False)
+FOUR_PARTICLES = read_dumps.RunInfo(n_particles=4, n_sinks=0)
 
 
 def preprocess(run, prefix, out, *extra):
@@ -43,30 +43,30 @@ def particles(itype=None):
 
 def test_gas_dump_is_centred(monkeypatch):
     fake_dump(monkeypatch, particles())
-    f = read_dumps.frame_from_dump("run_00000", KEEP_FLAGS, min_dem_grains=1)
-    np.testing.assert_allclose(f.grains["x_rel_km"], [-1, 1, 0, 0])
-    assert f.grains["m"].tolist() == [2.0] * 4
+    f = read_dumps.read_dump("run_00000", FOUR_PARTICLES, min_particles=1)
+    np.testing.assert_allclose(f.pos_km[:, 0], [-1, 1, 0, 0])
+    assert f.mass.tolist() == [2.0] * 4
 
 
 def test_no_mass_is_an_error(monkeypatch):
     fake_dump(monkeypatch, particles(), massoftype=0.0)
     with pytest.raises(ValueError, match="particle mass"):
-        read_dumps.frame_from_dump("run_00000", KEEP_FLAGS, min_dem_grains=1)
+        read_dumps.read_dump("run_00000", FOUR_PARTICLES, min_particles=1)
 
 
 def test_gas_and_dust_without_sinks(monkeypatch):
     # dust must not be mistaken for planets, and the gas must not be filtered out
     fake_dump(monkeypatch, particles(1), particles(7))
-    flags, n_sinks = read_dumps.detect_flags("run_00000")
-    assert (flags.np_apophis, flags.apophis_only, n_sinks) == (4, True, 0)
-    assert read_dumps.frame_from_dump("run_00000", flags, min_dem_grains=1).n_dem == 4
+    info = read_dumps.inspect_run("run_00000")
+    assert (info.n_particles, info.n_sinks) == (4, 0)
+    assert len(read_dumps.read_dump("run_00000", info, min_particles=1).ids) == 4
 
 
 def test_sph_run_with_planets_skips_coarse_small_dumps(tmp_path, capsys):
     assert preprocess(SPH, "sph", tmp_path) == 0
     assert capsys.readouterr().out.count("SKIPPED: small dump") == 2
     m = json.loads((tmp_path / "spheres/manifest.json").read_text())
-    assert (m["n_frames"], m["n_points"]) == (2, 995)
+    assert (m["n_frames"], m["n_particles"]) == (2, 995)
     pos = np.load(tmp_path / "spheres/points/00001.npz")["pos"]
     assert np.isfinite(pos).all() and 20 < np.abs(pos).max() < 60  # ~0.7 km body, 50 units per km
     names = list(pd.read_csv(tmp_path / "bodies/sph_00000.csv")["name"])
@@ -98,7 +98,7 @@ def test_prefix_is_found(tmp_path):
 @pytest.mark.parametrize("run, extra", [
     (SPH, ["--style", "spheres", "surface", "--slowmo", "2", "--video"]),
     (SPH, ["--style", "surface", "--surface-method", "hull"]),
-    (SPH, ["--camera", "grain_only", "earth_fixed", "earth_chase"]),
+    (SPH, ["--camera", "body_only", "earth_fixed", "earth_chase"]),
     (FLYBY, ["--encounter", "hyperbola", "--style", "spheres", "surface", "--camera", "auto", "earth_chase"]),
 ], ids=["spheres+surface", "surface-hull", "earth-cameras", "hyperbola"])
 def test_render(run, extra, tmp_path):

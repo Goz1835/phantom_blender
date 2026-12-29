@@ -33,7 +33,7 @@ More flags are accessible for changing the settings. The default values for each
 | Option | Default | What it does |
 |---|---|---|
 | `--style` | `spheres` | `spheres` draws one per particle; `surface` wraps a mesh around the body. You can list both |
-| `--camera` | `auto` | `auto`, `grain_only`, `earth_chase` or `earth_fixed`; see "Earth flybys". You can list several |
+| `--camera` | `auto` | `auto`, `body_only`, `earth_chase` or `earth_fixed`; see "Earth flybys". You can list several |
 | `--fov DEGREES` | `70` | Zoom: smaller makes the body bigger |
 | `--surface-method` | `sdf` | `surface` style only. `sdf` follows dents; `hull` is a simple outer shell |
 | `--no-sun-glare` | glare on | Removes the lens flare. Only matters if the Sun is in the dumps |
@@ -58,6 +58,10 @@ More flags are accessible for changing the settings. The default values for each
 
 **Overwriting:** the output folder's name includes the style and any changed `--camera`, `--fov`, `--slowmo` or `--preview`, so those renders stay separate. Changing only `--samples`, `--resolution` or `--fps` reuses the same folder and replaces its frames. Use a different `--out` to keep both.
 
+## Change the look
+
+Edit [look.py](look.py): particle size, colours, lights, camera distance and lens flare, each with a short explanation. Then check with `--preview`. Changing it doesn't change the output folder's name, so use a different `--out` to keep an earlier render.
+
 ## Earth flybys
 
 Run PHANTOM with these settings, or the flyby can't be rendered properly:
@@ -71,7 +75,7 @@ Run PHANTOM with these settings, or the flyby can't be rendered properly:
 | `--camera auto` | Apophis, looking towards Earth |
 | `--camera earth_chase` | From behind Apophis, aimed at Earth. `--fov 25` enlarges Earth |
 | `--camera earth_fixed` | Earth held still while Apophis passes; Apophis is tiny |
-| `--camera grain_only` | Apophis only |
+| `--camera body_only` | Apophis only. `grain_only`, its old name, still works |
 
 - **Not to scale:** Apophis is drawn 250 times too large compared with Earth and its distance, or it would be invisible. Say so if you publish an image.
 - **Epoch:** Earth's rotation assumes `epoch = 2029-04-10`. For another epoch, change `DEFAULT_EPOCH_TDB` in `blender/earth_orientation.py`.
@@ -81,6 +85,7 @@ Run PHANTOM with these settings, or the flyby can't be rendered properly:
 
 ```
 render_dumps.py      the command you run
+look.py              how renders look: colours, sizes, lights, camera
 pipeline.py          starts the two stages below and reports problems
 machine_paths.py     where Blender and Python are on this computer
 setup_paths.py       sets those paths, and checks the install
@@ -97,7 +102,7 @@ preprocess/          STAGE 1: dumps -> plain data files (ordinary Python)
 
 blender/             STAGE 2: data files -> images (Blender's Python)
     render_headless.py     entry point: quality, sky, GPU, video
-    draw_spheres.py        spheres style; particle colours
+    draw_spheres.py        spheres style
     geometry_nodes.py        places a sphere on each particle
     draw_surface.py        surface style
     scene_setup.py         camera, lights, Earth, Moon, Sun

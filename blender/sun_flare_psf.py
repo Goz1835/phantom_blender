@@ -1,6 +1,6 @@
 """Starburst and ghost kernels for the Sun glare, from one imperfect 7-blade iris.
 
-Imported by DEMHeadlessRender.apply_sun_glare (Blender's numpy, no scipy). The PSF of
+Imported by render_headless.apply_sun_glare (Blender's numpy, no scipy). The PSF of
 an aperture is |FFT(pupil)|^2 (Fraunhofer). A regular iris gives perfectly symmetric
 spikes, so the pupil is a "dirty aperture" as in physically based flare rendering
 (Hullin et al. 2011; Flare7K, arXiv 2210.06570; PBFG, ICCV 2025): per-blade angle and

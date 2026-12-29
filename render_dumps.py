@@ -12,12 +12,12 @@ import re
 import sys
 from pathlib import Path
 
+import look
 import machine_paths
 import pipeline
 
 STYLES = ("spheres", "surface")
-CAMERAS = ("auto", "grain_only", "earth_fixed", "earth_chase")
-DEFAULT_FOV = 70.0
+CAMERAS = ("auto", "body_only", "earth_fixed", "earth_chase")
 
 
 def find_prefix(run_dir: Path) -> str:
@@ -36,7 +36,7 @@ def output_name(prefix, style, camera, fov, slowmo, preview) -> str:
     parts = [prefix, style]
     if camera != "auto":
         parts.append(camera)
-    if fov != DEFAULT_FOV:
+    if fov != look.CAMERA_FOV:
         parts.append(f"fov{fov:g}")
     if slowmo > 1:
         parts.append(f"slowmo{slowmo}")
@@ -51,15 +51,16 @@ def parse_args(argv=None):
     p.add_argument("--prefix", help="dump name before _00000 (found automatically if there is only one)")
     p.add_argument("--out", type=Path, help="output folder (default: RUN_DIR/blender_rendering)")
     p.add_argument("--preview", action="store_true", help="2 small, low-quality frames")
-    look = p.add_argument_group("look")
-    look.add_argument("--style", nargs="+", choices=STYLES, default=["spheres"],
-                      help="spheres: one per particle. surface: a mesh around the body")
-    look.add_argument("--camera", nargs="+", choices=CAMERAS, default=["auto"],
-                      help="auto follows the body. earth_fixed and earth_chase need Earth in the dumps")
-    look.add_argument("--fov", type=float, default=DEFAULT_FOV, help="field of view in degrees; smaller zooms in")
-    look.add_argument("--surface-method", choices=("sdf", "hull"), default="sdf",
-                      help="sdf follows the shape; hull is a smooth outer shell with no dents")
-    look.add_argument("--no-sun-glare", dest="sun_glare", action="store_false")
+    style = p.add_argument_group("look")
+    style.add_argument("--style", nargs="+", choices=STYLES, default=["spheres"],
+                       help="spheres: one per particle. surface: a mesh around the body")
+    style.add_argument("--camera", nargs="+", choices=CAMERAS, default=["auto"],
+                       type=lambda name: "body_only" if name == "grain_only" else name,  # its old name
+                       help="auto follows the body. earth_fixed and earth_chase need Earth in the dumps")
+    style.add_argument("--fov", type=float, default=look.CAMERA_FOV, help="field of view in degrees; smaller zooms in")
+    style.add_argument("--surface-method", choices=("sdf", "hull"), default="sdf",
+                       help="sdf follows the shape; hull is a smooth outer shell with no dents")
+    style.add_argument("--no-sun-glare", dest="sun_glare", action="store_false")
     video = p.add_argument_group("video")
     video.add_argument("--video", action="store_true", help="also make animation.mp4")
     video.add_argument("--slowmo", type=int, default=1,

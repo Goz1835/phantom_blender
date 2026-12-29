@@ -1,19 +1,18 @@
 # Ways to simplify further
 
-Nothing here has been done. Line counts are approximate. After any change, run the tests and compare a frame with an earlier render.
+Items 4 to 6 were done on 29 December 2026. The rest are only ideas. Line counts are approximate. After any change, run the tests and compare a frame with an earlier render.
 
 ## Worth doing
 
 | # | Change | Why | Risk |
 |---|---|---|---|
-| 1 | Put `constants.py` (11 lines) and `path_utils.py` (19) into the files that use them | Too small to earn a file each | Low |
+| 1 | Put `constants.py` (17 lines) and `path_utils.py` (19) into the files that use them | Too small to earn a file each | Low |
 | 2 | Put `geometry_nodes.py` (50) into `draw_spheres.py` | Only used there | Low |
 | 3 | Merge `machine_paths.py` and `setup_paths.py` | Same subject. Keep the merged file free of extra packages: Blender imports it | Low |
-| 4 | Remove sink-particle DEM support from `read_dumps.py` | Nothing here can switch it on | Low |
-| 5 | Move all look settings into one `look.py` | Colours, lights and camera are spread over three files. **Probably the biggest gain for everyday use** | Medium |
-| 6 | Have `render_headless.py` call `draw_spheres.main(settings)` instead of editing its text and running it | The hardest part of the code to follow | Medium |
-
-Suggested order: 1 to 4 together, then 6, then 5, since 6 makes 5 much easier.
+| 4 | **Done.** Sink-particle DEM support removed, and names like grains, instance and composite changed to particles, spheres and surface | | |
+| 5 | **Done.** All look settings are in `look.py` | | |
+| 6 | **Done.** `render_headless.py` calls `draw_spheres.build(...)` or `draw_surface.build(...)` instead of editing their text | | |
+| 7 | Split `scene_setup.py` into `camera.py` (with `camera_framing.py`) and `solar_system.py` | It does two separate jobs | Medium |
 
 ## Only if your needs narrow
 
@@ -33,6 +32,6 @@ Suggested order: 1 to 4 together, then 6, then 5, since 6 makes 5 much easier.
 
 ## Improvements, not simplifications
 
-- A `--sphere-size` option. Spheres use the full smoothing length as their radius, so they overlap and slightly enlarge the body.
+- A smaller default `PARTICLE_SIZE` in `look.py`. Spheres use the full smoothing length as their radius, so they overlap and slightly enlarge the body.
 - Choosing `--fov` automatically from the body's size.
 - Reading `epoch` from the `.setup` file, instead of assuming 2029-04-10.
