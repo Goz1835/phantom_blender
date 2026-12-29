@@ -21,9 +21,8 @@ _BLENDER_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [os.path.dirname(_BLENDER_DIR), _BLENDER_DIR]
 import draw_spheres  # noqa: E402
 import draw_surface  # noqa: E402
-import look  # noqa: E402
-import machine_paths  # noqa: E402
 import sun_flare_psf  # noqa: E402
+from settings import look, machine_paths  # noqa: E402
 
 STYLES = ("spheres", "surface")
 CAMERAS = ("auto", "body_only", "earth_fixed", "earth_chase")
@@ -506,4 +505,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()  # pipeline.py passes --python-exit-code, so an error here counts as a failed render
+    main()  # render_dumps.py passes --python-exit-code, so an error here counts as a failed render

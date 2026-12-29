@@ -60,7 +60,7 @@ More flags are accessible for changing the settings. The default values for each
 
 ## Change the look
 
-Edit [look.py](look.py): particle size, colours, lights, camera distance and lens flare, each with a short explanation. Then check with `--preview`. Changing it doesn't change the output folder's name, so use a different `--out` to keep an earlier render.
+Edit [settings/look.py](settings/look.py): particle size, colours, lights, camera distance and lens flare, each with a short explanation. Then check with `--preview`. Changing it doesn't change the output folder's name, so use a different `--out` to keep an earlier render.
 
 ## Earth flybys
 
@@ -84,11 +84,13 @@ Run PHANTOM with these settings, or the flyby can't be rendered properly:
 ## What each file does
 
 ```
-render_dumps.py      the command you run
-look.py              how renders look: colours, sizes, lights, camera
-pipeline.py          starts the two stages below and reports problems
-machine_paths.py     where Blender and Python are on this computer
-setup_paths.py       sets those paths, and checks the install
+render_dumps.py      the command you run; starts the two stages below
+
+settings/            what you might change
+    look.py                how renders look: colours, sizes, lights, camera
+    setup_paths.py         sets where Blender and Python are, and checks the install
+    machine_paths.py         looks those paths up for the other scripts
+    local_paths.json         the saved paths (this computer only, not in git)
 
 preprocess/          STAGE 1: dumps -> plain data files (ordinary Python)
     preprocess_dumps.py    entry point
@@ -124,7 +126,7 @@ There are two code folders because there are two Pythons: `sarracen`, which read
 1. Install Blender 5.2, then add pandas to its Python:
    `<blender folder>/5.2/python/bin/python3.13 -m pip install pandas`
 2. Make a Python environment: `python3 -m venv ~/viz_venv && ~/viz_venv/bin/pip install -r requirements.txt`
-3. `python3 setup_paths.py --blender <blender program> --python ~/viz_venv/bin/python --check`
+3. `python3 settings/setup_paths.py --blender <blender program> --python ~/viz_venv/bin/python --check`
 
 ## If something goes wrong
 
@@ -135,6 +137,6 @@ There are two code folders because there are two Pythons: `sarracen`, which read
 | `needs Earth` | An Earth camera was used on a run without Earth |
 | `plain look: no rock.blend` | Fine. Optional textures aren't installed |
 | `OptiX initialization failed` in `render.log` | Fine. It uses CUDA instead |
-| `No GPU found` | `python3 setup_paths.py --device cpu` works, but is slow |
+| `No GPU found` | `python3 settings/setup_paths.py --device cpu` works, but is slow |
 
 Run the tests with `~/viz_venv/bin/python -m pytest tests`. Add `-m "not blender"` for only the quick ones.

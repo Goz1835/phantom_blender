@@ -14,9 +14,9 @@ Neither repository has a licence file, so check with the author before publishin
 | File here | Original | Changes |
 |---|---|---|
 | `render_dumps.py` | sobol `render_dumps.py` | **Rewritten.** Finds the dump name itself; reads dumps in place instead of through renamed copies; saves into the run folder |
-| `pipeline.py` | sobol `tui_sim_render.py` | **Rewritten** from the parts that start each stage. The terminal app and simulation code are gone |
-| `machine_paths.py` | HonoursWin `honours_paths.py` | Shortened. Default paths for the author's laptop removed |
-| `setup_paths.py` | sobol `setup_paths.py` | Shortened to match |
+| `render_dumps.py`, second half | sobol `tui_sim_render.py` | **Rewritten** from the parts that start each stage. The terminal app and simulation code are gone |
+| `settings/machine_paths.py` | HonoursWin `honours_paths.py` | Shortened. Default paths for the author's laptop removed |
+| `settings/setup_paths.py` | sobol `setup_paths.py` | Shortened to match |
 | `preprocess/preprocess_dumps.py` | HonoursWin `viz/viz_preprocess_dump.py` | **Partly rewritten.** Detects particles and planets from the first dump |
 | `preprocess/read_dumps.py` | HonoursWin `viz/dump_frames.py` | **Fixed**, see below. Reading `sobol.setup`, `.npz` inputs and asteroids made of sinks removed |
 | `preprocess/build_spheres.py` | HonoursWin `viz/viz_preprocess_grains_instance.py` | Tidied; standalone command removed |
@@ -37,7 +37,7 @@ Neither repository has a licence file, so check with the author before publishin
 | `blender/sun_flare_psf.py` | HonoursWin `BlenderConvert/sun_flare_psf.py` | Tidied |
 | `requirements.txt` | HonoursWin `requirements-preprocess.txt` | Added pytest |
 
-New here: `look.py` (values collected from the files above), `README.md`, `assets/README.md`, `docs/`, `tests/test_rendering.py`, `pytest.ini`, `preprocess/__init__.py`, `.gitignore`.
+New here: `settings/look.py` (values collected from the files above), `README.md`, `assets/README.md`, `docs/`, `tests/test_rendering.py`, `pytest.ini`, `preprocess/__init__.py`, `settings/__init__.py`, `.gitignore`.
 
 ## Test dumps
 

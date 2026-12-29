@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """One-time setup: record where Blender and Python are, then check the install.
 
-    python3 setup_paths.py --blender ~/blender-5.2.6/blender --python ~/viz_venv/bin/python
-    python3 setup_paths.py --check
+    python3 settings/setup_paths.py --blender ~/blender-5.2.6/blender --python ~/viz_venv/bin/python
+    python3 settings/setup_paths.py --check
 """
 import argparse
 import json
@@ -71,7 +71,7 @@ def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--blender", help="Blender 5.2 program")
     p.add_argument("--python", help="Python that has requirements.txt installed")
-    p.add_argument("--assets", help="folder with rock.blend etc. (default: assets/ here)")
+    p.add_argument("--assets", help="folder with rock.blend etc. (default: assets/ in the main folder)")
     p.add_argument("--device", choices=("gpu", "cpu"))
     p.add_argument("--check", action="store_true", help="test the install")
     a = p.parse_args()

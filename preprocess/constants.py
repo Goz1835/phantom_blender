@@ -1,4 +1,4 @@
-"""Numbers shared by the stage 1 scripts. How things look is set in look.py instead."""
+"""Numbers shared by the stage 1 scripts. How things look is set in settings/look.py instead."""
 
 # Blender units per km for Apophis. Its positions are measured from its own centre: far from
 # the origin, Blender's single precision couldn't tell neighbouring particles apart.

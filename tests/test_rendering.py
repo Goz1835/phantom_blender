@@ -10,9 +10,9 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-import machine_paths  # noqa: E402
 import render_dumps  # noqa: E402
 from preprocess import preprocess_dumps, read_dumps  # noqa: E402
+from settings import machine_paths  # noqa: E402
 
 FIX = Path(__file__).parent / "fixtures"
 SPH = FIX / "sph_solar_system"       # 995 gas particles + Sun..Neptune; 00001 and 00002 are small dumps

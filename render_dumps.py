@@ -5,16 +5,28 @@
     python3 render_dumps.py RUN_DIR --slowmo 8 --video # the real thing
 
 Results go to RUN_DIR/blender_rendering/. The dumps are only read, never changed.
-See README.md for examples, including Earth flybys.
+See README.md for examples, including Earth flybys. Colours, lights and sizes are in settings/look.py.
+
+This file reads your options, then runs two separate programs:
+    stage 1  preprocess/preprocess_dumps.py   dumps -> plain data files (ordinary Python, for sarracen)
+    stage 2  blender/render_headless.py       data files -> images (Blender's own Python, for bpy)
 """
 import argparse
 import re
+import subprocess
 import sys
+import time
+from collections import deque
 from pathlib import Path
 
-import look
-import machine_paths
-import pipeline
+from settings import look
+from settings import machine_paths as mp
+
+REPO_DIR = Path(__file__).resolve().parent
+PREPROCESS = REPO_DIR / "preprocess" / "preprocess_dumps.py"
+RENDER = REPO_DIR / "blender" / "render_headless.py"
+
+# ---- options
 
 STYLES = ("spheres", "surface")
 CAMERAS = ("auto", "body_only", "earth_fixed", "earth_chase")
@@ -82,22 +94,103 @@ def parse_args(argv=None):
     return a
 
 
+# ---- running the two stages
+
+# optional files; without one, the render log says "... not found"
+_ASSETS = ("rock.blend", "starfield.exr", "earth.blend")
+
+
+class StageError(RuntimeError):
+    pass
+
+
+def _run_logged(cmd, log_path: Path) -> None:
+    """Run a program, saving its output to log_path. Raises StageError with the end of the log."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    tail = deque(maxlen=25)
+    with open(log_path, "w", encoding="utf-8") as log:
+        try:
+            proc = subprocess.Popen([str(c) for c in cmd], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                    text=True, errors="replace")
+        except OSError as exc:
+            raise StageError(f"could not start {cmd[0]}: {exc}") from exc
+        with proc:
+            for line in proc.stdout:
+                log.write(line)
+                log.flush()
+                tail.append(line)
+    if proc.returncode != 0:
+        raise StageError(f"{''.join(tail)}\nfailed; full log: {log_path}")
+
+
+def run_stage1(run_dir: Path, prefix: str, work_dir: Path, styles, *, surface_method, encounter=None,
+               max_frames=None) -> dict:
+    """Stage 1. Returns {style: manifest.json}."""
+    python = mp.preprocess_python()
+    path = lambda p: mp.tool_path(p, python)  # noqa: E731
+    cmd = [python, "-u", path(PREPROCESS), "--run-dir", path(run_dir), "--prefix", prefix,
+           "--bodies-dir", path(work_dir / "bodies"), "--surface-method", surface_method]
+    for style in styles:
+        cmd += [f"--{style}-dir", path(work_dir / style)]
+    if encounter:
+        cmd += ["--encounter", encounter]
+    if max_frames:
+        cmd += ["--max-frames", max_frames]
+    log = work_dir / "preprocess.log"
+    _run_logged(cmd, log)
+    for line in log.read_text(encoding="utf-8").splitlines():
+        if "skip" in line.lower() or "warning" in line.lower() or " dump(s), " in line:
+            print("  " + line.strip(), flush=True)
+    return {style: work_dir / style / "manifest.json" for style in styles}
+
+
+def run_stage2(style: str, manifest: Path, out_dir: Path, *, resolution, samples, fps, camera, fov, slowmo,
+           video, max_frames=None, resume=False, sun_glare=True) -> str:
+    """Stage 2 for one style and camera. Returns a one-line summary."""
+    blender = mp.blender_exe()
+    path = lambda p: mp.tool_path(p, blender)  # noqa: E731
+    cmd = [blender, "--background", "--python-exit-code", "1", "--python", path(RENDER), "--",
+           "--style", style, "--manifest", path(manifest), "--output-dir", path(out_dir),
+           "--resolution", resolution, "--samples", samples, "--fps", fps, "--camera", camera,
+           "--fov", fov, "--slowmo", slowmo, "--device", mp.cycles_device()]
+    if max_frames:
+        cmd += ["--max-frames", max_frames]
+    if video:
+        cmd.append("--encode-video")
+    if resume:
+        cmd.append("--resume")
+    if not sun_glare:
+        cmd.append("--no-sun-glare")
+    start = time.monotonic()
+    log = out_dir / "render.log"
+    _run_logged(cmd, log)
+    n = len(list(out_dir.glob("frame_*.png")))
+    if n == 0:
+        raise StageError(f"no frames were written; full log: {log}")
+    text = log.read_text(encoding="utf-8", errors="replace")
+    missing = [name for name in _ASSETS if any(name in ln and "not found" in ln for ln in text.splitlines())]
+    note = f" (plain look: no {', '.join(missing)} in assets/)" if missing else ""
+    return f"{n} frame(s) in {time.monotonic() - start:.0f} s{note}"
+
+
+# ---- main
+
 def main(argv=None) -> int:
     a = parse_args(argv)
     run_dir = a.run_dir.expanduser().resolve()
     if not run_dir.is_dir():
         sys.exit(f"no such folder: {run_dir}")
-    if not machine_paths.exe_available(machine_paths.blender_exe()):
-        sys.exit(f"Blender not found at {machine_paths.blender_exe()}; run setup_paths.py --blender PATH")
+    if not mp.exe_available(mp.blender_exe()):
+        sys.exit(f"Blender not found at {mp.blender_exe()}; run settings/setup_paths.py --blender PATH")
     prefix = a.prefix or find_prefix(run_dir)
     out = a.out.expanduser().resolve() if a.out else run_dir / "blender_rendering"
     work = out / "_intermediate" / (prefix + ("_preview" if a.preview else ""))
 
     print(f"Stage 1: reading {prefix}_* dumps", flush=True)
     try:
-        manifests = pipeline.preprocess(run_dir, prefix, work, a.style, surface_method=a.surface_method,
+        manifests = run_stage1(run_dir, prefix, work, a.style, surface_method=a.surface_method,
                                         encounter=a.encounter, max_frames=a.max_frames)
-    except pipeline.StageError as exc:
+    except StageError as exc:
         print(exc, file=sys.stderr)
         return 1
     ok = True
@@ -107,11 +200,11 @@ def main(argv=None) -> int:
             target = out / output_name(prefix, style, camera, a.fov, slowmo, a.preview)
             print(f"Stage 2: rendering {target}", flush=True)
             try:
-                print("  " + pipeline.render(
+                print("  " + run_stage2(
                     style, manifests[style], target, resolution=a.resolution, samples=a.samples, fps=a.fps,
                     camera=camera, fov=a.fov, slowmo=slowmo, video=a.video, max_frames=a.max_frames,
                     resume=a.resume, sun_glare=a.sun_glare), flush=True)
-            except pipeline.StageError as exc:
+            except StageError as exc:
                 print(f"  FAILED: {exc}", file=sys.stderr)
                 ok = False
     print("Done" if ok else "Finished with errors")

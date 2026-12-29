@@ -1,6 +1,6 @@
 """Everything in the scene except the asteroid: Earth, Moon, Sun, lights and camera.
 
-Shared by draw_spheres.py and draw_surface.py. Colours, lights and camera settings are in look.py.
+Shared by draw_spheres.py and draw_surface.py. Colours, lights and camera settings are in settings/look.py.
 Each add_... function assumes a fresh scene, which render_headless.py provides.
 """
 
@@ -16,9 +16,8 @@ from mathutils import Vector
 
 import camera_framing
 import earth_orientation
-import look
-import machine_paths
 import sun_geometry
+from settings import look, machine_paths
 
 EARTH_MODEL_PATH = machine_paths.host_path(machine_paths.assets_dir() + '/earth.blend')
 EARTH_PART_NAMES = ['Surface', 'Atmosphere', 'Clouds']
@@ -98,7 +97,7 @@ def _mesh_world_aabb_half_max_extent(obj):
 
 
 def _soften_ocean_glint(surf):
-    """Set look.py's ocean roughness and specular on Earth's surface.
+    """Set settings/look.py's ocean roughness and specular on Earth's surface.
 
     earth.blend's own ocean is so shiny that it mirrors the Sun as one sharp spot."""
     for slot in surf.material_slots:

@@ -1,6 +1,6 @@
 """Surface style: draw a mesh around the body, plus loose particles as small spheres.
 
-render_headless.py calls build(). Colours are in look.py.
+render_headless.py calls build(). Colours are in settings/look.py.
 """
 import glob
 import hashlib
@@ -10,8 +10,8 @@ import os
 import bpy
 import numpy as np
 
-import look
 import scene_setup
+from settings import look
 
 RADIUS_ATTR = 'radius'
 

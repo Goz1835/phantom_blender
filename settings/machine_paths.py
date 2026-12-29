@@ -11,12 +11,13 @@ import shutil
 import sys
 from pathlib import Path
 
-REPO_DIR = Path(__file__).resolve().parent
+SETTINGS_DIR = Path(__file__).resolve().parent
+REPO_DIR = SETTINGS_DIR.parent
 
 _DEFAULTS = {
     "blender_exe": "blender",
     "preprocess_python": None,  # None = the python running render_dumps.py
-    "assets_dir": None,         # None = assets/ in this folder
+    "assets_dir": None,         # None = assets/ in the main folder
     "cycles_device": "gpu",     # gpu | cpu
     "wsl_distro": "Ubuntu",     # only used when WSL starts a Windows blender.exe
 }
@@ -36,7 +37,7 @@ class ConfigError(ValueError):
 
 
 def config_file() -> Path:
-    return REPO_DIR / "local_paths.json"
+    return SETTINGS_DIR / "local_paths.json"
 
 
 def read_file() -> dict:

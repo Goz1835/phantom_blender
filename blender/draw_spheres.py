@@ -1,6 +1,6 @@
 """Sphere style: draw one sphere per particle.
 
-render_headless.py calls build(). Colours and sizes are in look.py.
+render_headless.py calls build(). Colours and sizes are in settings/look.py.
 """
 import json
 import os
@@ -11,9 +11,9 @@ import bpy
 import numpy as np
 
 import geometry_nodes
-import look
 import scene_setup
 from preprocess.smooth_motion import evaluate as bezier_evaluate
+from settings import look
 
 ROCK_MATERIAL_NAME = 'Procedural rock'
 ROT_ATTR = 'rot'
@@ -154,7 +154,7 @@ def _particle_material():
 
 
 def _add_colour_variation(nt):
-    """Give each particle a random brightness, hue, saturation and tint (ranges in look.py)."""
+    """Give each particle a random brightness, hue, saturation and tint (ranges in settings/look.py)."""
     bsdf = next((n for n in nt.nodes if n.type == 'BSDF_PRINCIPLED'), None)
     if bsdf is None:
         return
